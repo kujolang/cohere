@@ -1,0 +1,2 @@
+test_setup { from cohere import create_client, cohere_provider }
+test "installed exports resolve" { c := create_client({"api_key": "fixture"}); assert_equal(c["base_url"], "https://api.cohere.com"); assert_equal(cohere_provider({})["name"], "cohere") }

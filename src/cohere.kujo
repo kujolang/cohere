@@ -1,0 +1,20 @@
+func get(o, k, f) { if type(o) == "dict" && has_key(o, k) { return o[k] }; return f }
+func host_of(u) { p := split(u, "/"); if len(p) >= 3 { return lower(p[2]) }; return "" }
+func redact(v, s) { if type(v) == "string" && type(s) == "string" && s != "" { return replace(v, s, "[REDACTED]") }; return v }
+func valid(u) { if type(u) != "string" || trim(u) == "" { return "Cohere base URL must be non-empty." }; if host_of(u) != "api.cohere.com" { return "Cohere host is not approved." }; if contains(u, "@") || contains(u, "?") || contains(u, "#") { return "Cohere URL is unsafe." }; if contains(lower(u), "https://") { return "" }; return "Cohere remote endpoint must use HTTPS." }
+func create_client_impl(config) { if type(config) != "dict" { config := {} }; base := get(config, "base_url", "https://api.cohere.com"); key := get(config, "api_key", env("COHERE_API_KEY")); if type(key) != "string" { key := "" }; return {"base_url": base, "api_key": key, "model": get(config, "model", "command-a-03-2025"), "timeout": get(config, "timeout", 60.0), "transport": get(config, "transport", null), "validation_error": valid(base)} }
+func transport_for(c) { if type(get(c, "transport", null)) == "function" { return c["transport"] }; return http_request }
+func request(c, path, payload) {
+	if c["validation_error"] != "" { return {"ok": false, "message": c["validation_error"]} }
+	headers := {"Content-Type": "application/json", "Authorization": "Bearer " + c["api_key"]}
+	o := {"method": "POST", "timeout": c["timeout"], "_headers": headers, "_body": to_json(payload)}
+	result := transport_for(c)(c["base_url"] + path, o)
+	match result {
+		case Err(e): { return {"ok": false, "message": redact(to_string(e), c["api_key"])} }
+		case Ok(r): { status := get(r, "_status", 0); raw := get(r, "_body", ""); data := null; try { data = parse_json(raw) } except e { data = {} }; if status < 200 || status > 299 { return {"ok": false, "status_code": status, "message": redact(to_string(get(data, "message", "Cohere request failed")), c["api_key"]), "data": data} }; return {"ok": true, "status_code": status, "data": data} }
+	}
+}
+export create_client := create_client_impl
+export chat := func(c, options) { payload := options; if type(payload) != "dict" { payload := {} }; if has_key(payload, "model") == 0 { payload["model"] := c["model"] }; return request(c, "/v2/chat", payload) }
+export embed := func(c, options) { return request(c, "/v2/embed", options) }
+export rerank := func(c, options) { return request(c, "/v2/rerank", options) }

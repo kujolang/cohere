@@ -1,0 +1,9 @@
+test_setup { from src.provider import cohere_provider, cohere_driver }
+test "driver contract and usage mapping" {
+	p := cohere_provider({"model": "command-a-03-2025"}); d := cohere_driver()
+	assert_equal(d["version"], "1.0.0")
+	encoded := d["encode_chat"]({"provider": p, "messages": [], "resolved_options": {"model": "command-a-03-2025"}})
+	assert_equal(encoded["url"], "https://api.cohere.com/v2/chat")
+	decoded := d["decode_chat"]({"data": {"id": "x", "text": "ok", "usage": {"tokens": {"input_tokens": 2, "output_tokens": 1}}}, "fallback_model": "m"})
+	assert_equal(decoded["usage"]["input_tokens"], 2)
+}
