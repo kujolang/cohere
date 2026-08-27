@@ -11,8 +11,8 @@ Contract version: `1.0.1`.
 | Authentication/security | PASS | Host, HTTPS, credential, and redaction checks. |
 | Deterministic tests | PASS | Five offline tests. |
 | Kennel manifest/dependencies/exports | PASS | Immutable dependency and explicit exports. |
-| Clean-room distribution | PENDING | Complete after remote tag. |
-| Release metadata | PENDING | Complete after remote tag. |
+| Clean-room distribution | PASS | Fresh v0.1.1 install, reinstall, validation, and installed smoke. |
+| Release metadata | PASS | Immutable v0.1.1 tag and verified remote commit. |
 | Documentation/agent guidance | PASS | README, report, conformance, example, AGENTS. |
 
 No provider-specific AI SDK core change is required.
