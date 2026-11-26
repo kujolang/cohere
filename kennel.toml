@@ -13,10 +13,10 @@ stage = "experimental"
 stability = "early"
 public_api = true
 [kujo]
-minimum_version = "1.0.2"
+minimum_version = "1.5.0"
 entry = "cohere.kujo"
 sources = ["src", "."]
-includes = ["README.md", "CHANGELOG.md", "docs", "examples", "tests", "AGENTS.md"]
+includes = ["README.md", "CHANGELOG.md", "docs", "examples", "scripts", "tests", "AGENTS.md"]
 excludes = [".git", "kennel_packages", "dist", "build", "node_modules", ".loop-engineering"]
 [build]
 command = ""
@@ -30,6 +30,6 @@ test = "kujo test-run tests/native_tests.kujo"
 test-driver = "kujo test-run tests/driver_tests.kujo"
 verify-offline = "bash scripts/release_quality_gate.sh"
 [package.exports]
-cohere = "src/cohere.kujo"
+cohere = "cohere.kujo"
 client = "src/cohere.kujo"
 provider = "src/provider.kujo"
