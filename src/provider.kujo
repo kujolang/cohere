@@ -7,7 +7,7 @@ func get(value, key, fallback) {
 
 func provider_impl(config) {
     return {"name": "cohere", "base_url": "https://api.cohere.com", "chat_path": "/v2/chat",
-        "embeddings_path": "/v2/embed", "api_key_env": "COHERE_API_KEY",
+        "embeddings_path": "/v2/embed", "api_key_env": "COHERE_API_KEY", "package_provider": true,
         "default_model": get(config, "model", "command-a-03-2025"),
         "capabilities": {"streaming": true, "tool_calls": true, "json_mode": true, "embeddings": true}, "driver": driver()}
 }

@@ -4,7 +4,7 @@
 [![License](https://img.shields.io/badge/license-MIT-black)](LICENSE)
 [![built with Kujo](https://img.shields.io/badge/built%20with-Kujo-black)](https://github.com/kujolang/kujo)
 
-Native Cohere client for chat, embeddings, and reranking in Kujo. Current source requires Kujo 1.5.0 or newer.
+Native Cohere client for chat, embeddings, and reranking in Kujo. Current source requires Kujo 1.6.0 or newer.
 
 ## Install
 
