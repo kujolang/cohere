@@ -1,10 +1,227 @@
-func get(o, k, f) { if type(o) == "dict" && has_key(o, k) { return o[k] }; return f }
-func provider_impl(config) { if type(config) != "dict" { config := {} }; return {"name": "cohere", "base_url": "https://api.cohere.com", "chat_path": "/v2/chat", "embeddings_path": "/v2/embed", "api_key_env": "COHERE_API_KEY", "default_model": get(config, "model", "command-a-03-2025"), "capabilities": {"streaming": true, "tool_calls": true, "json_mode": true, "embeddings": true}, "driver": driver()} }
-func describe(p) { return {"id": "cohere-native", "protocol": "cohere-v2", "auth": {"mode": "bearer", "host": "api.cohere.com"}, "capabilities": p["capabilities"]} }
-func validate(p) { if type(p) != "dict" || get(p, "base_url", "") == "" { return {"ok": false, "errors": [{"field": "base_url", "message": "Cohere base URL required."}] } }; return {"ok": true, "errors": []} }
-func encode_chat(ctx) { o := ctx["resolved_options"]; payload := {"model": get(o, "model", ctx["provider"]["default_model"]), "messages": ctx["messages"]}; for k in ["tools", "response_format", "temperature", "max_tokens"] { if has_key(o, k) { payload[k] := o[k] } }; return {"url": "https://api.cohere.com/v2/chat", "method": "POST", "headers": {"Content-Type": "application/json"}, "protected_headers": ["Authorization", "Content-Type"], "body": to_json(payload), "stream_mode": get(o, "stream", false)} }
-func decode_chat(ctx) { d := ctx["data"]; usage := get(d, "usage", {}); return {"ok": true, "request_id": get(d, "id", ""), "model": get(d, "model", ctx["fallback_model"]), "output_text": get(d, "text", ""), "finish_reason": get(d, "finish_reason", "stop"), "tool_calls": get(d, "tool_calls", []), "usage": {"input_tokens": get(get(usage, "tokens", {}), "input_tokens", 0), "output_tokens": get(get(usage, "tokens", {}), "output_tokens", 0), "total_tokens": 0}, "raw_provider": d} }
-func decode_error(ctx) { d := ctx["data"]; if type(d) != "dict" || has_key(d, "message") == 0 { return {"ok": false, "matched": false} }; return {"ok": false, "matched": true, "category": "provider", "message": d["message"], "provider_code": "cohere_error", "raw_provider": d} }
-func driver() { return {"contract": "ai-sdk-provider-driver", "version": "1.0.0", "id": "cohere-native", "describe": describe, "validate": validate, "encode_chat": encode_chat, "decode_chat": decode_chat, "decode_error": decode_error} }
+from src.cohere import cohere_output_text
+
+func get(value, key, fallback) {
+    if type(value) == "dict" && has_key(value, key) { return value[key] }
+    return fallback
+}
+
+func provider_impl(config) {
+    return {"name": "cohere", "base_url": "https://api.cohere.com", "chat_path": "/v2/chat",
+        "embeddings_path": "/v2/embed", "api_key_env": "COHERE_API_KEY",
+        "default_model": get(config, "model", "command-a-03-2025"),
+        "capabilities": {"streaming": true, "tool_calls": true, "json_mode": true, "embeddings": true}, "driver": driver()}
+}
+
+func describe(provider) {
+    return {"id": "cohere-native", "protocol": "cohere-v2", "auth": {"mode": "bearer", "host": "api.cohere.com"},
+        "capabilities": provider["capabilities"]}
+}
+
+func validate(provider, field) {
+    if field(provider, "base_url", "") != "https://api.cohere.com" {
+        return {"ok": false, "errors": [{"field": "base_url", "message": "Cohere requires the https://api.cohere.com origin."}]}
+    }
+    return {"ok": true, "errors": []}
+}
+
+func descriptor(path, payload, credential, streaming) {
+    return {"url": "https://api.cohere.com" + path, "method": "POST",
+        "headers": {"Authorization": "Bearer " + credential, "Content-Type": "application/json"},
+        "protected_headers": ["Authorization", "Content-Type"], "body": to_json(payload), "stream_mode": streaming}
+}
+
+func encode_chat(context, build, field) {
+    resolved := context["resolved_options"]
+    supplied := field(context, "options", {})
+    streaming := field(resolved, "stream", false)
+    payload := {"model": field(resolved, "model", context["provider"]["default_model"]), "messages": context["messages"], "stream": streaming}
+    for key in ["tools", "response_format", "temperature", "max_tokens", "tool_choice", "documents", "citation_options",
+               "strict_tools", "stop_sequences", "seed", "p", "k", "frequency_penalty", "presence_penalty", "thinking", "priority"] {
+        if has_key(supplied, key) { payload[key] := supplied[key] }
+        else if has_key(resolved, key) { payload[key] := resolved[key] }
+    }
+    return build("/v2/chat", payload, field(context, "credential", ""), streaming)
+}
+
+func encode_embeddings(context, build, field) {
+    prepared := context["payload"]
+    supplied := field(context, "options", {})
+    texts := field(prepared, "input", context["input"])
+    if type(texts) == "string" { texts = [texts] }
+    payload := {"model": prepared["model"], "texts": texts, "embedding_types": ["float"],
+        "input_type": field(supplied, "input_type", "search_document")}
+    dimension := field(supplied, "output_dimension", field(prepared, "dimensions", null))
+    if type(dimension) != "null" { payload["output_dimension"] := dimension }
+    for key in ["truncate", "priority"] { if has_key(supplied, key) { payload[key] := supplied[key] } }
+    return build("/v2/embed", payload, context["credential"], false)
+}
+
+func normalized_usage(raw, field) {
+    tokens := field(raw, "tokens", {})
+    input_tokens := field(tokens, "input_tokens", 0)
+    output_tokens := field(tokens, "output_tokens", 0)
+    if type(input_tokens) != "int" || input_tokens < 0 { input_tokens = 0 }
+    if type(output_tokens) != "int" || output_tokens < 0 { output_tokens = 0 }
+    return {"input_tokens": input_tokens, "output_tokens": output_tokens, "total_tokens": input_tokens + output_tokens}
+}
+
+func finish_reason(value) {
+    if type(value) != "string" { return "stop" }
+    reason := lower(value)
+    if reason == "complete" || reason == "stop_sequence" { return "stop" }
+    if reason == "max_tokens" { return "length" }
+    if reason == "tool_call" { return "tool_calls" }
+    return reason
+}
+
+func decode_chat(context, output_text, finish, usage_for, field) {
+    data := context["data"]
+    message := field(data, "message", {})
+    if type(data) != "dict" || (type(field(data, "message", null)) != "dict" && type(field(data, "text", null)) != "string") {
+        return {"ok": false}
+    }
+    calls := field(message, "tool_calls", field(data, "tool_calls", []))
+    reason := finish(field(data, "finish_reason", "stop"))
+    if type(calls) != "array" || reason == "error" || reason == "timeout" { return {"ok": false} }
+    return {"ok": true, "request_id": field(data, "id", ""), "model": field(data, "model", field(context, "fallback_model", "")),
+        "output_text": output_text(data), "finish_reason": reason, "tool_calls": calls,
+        "usage": usage_for(field(data, "usage", {}), field), "raw_provider": data}
+}
+
+func decode_embeddings(context, field) {
+    data := context["data"]
+    vectors := field(field(data, "embeddings", {}), "float", null)
+    if type(vectors) != "array" || len(vectors) == 0 { return {"ok": false} }
+    embeddings := []
+    index := 0
+    for vector in vectors {
+        if type(vector) != "array" || len(vector) == 0 { return {"ok": false} }
+        embeddings = push(embeddings, {"index": index, "vector": vector})
+        index = index + 1
+    }
+    billed := field(field(field(data, "meta", {}), "billed_units", {}), "input_tokens", 0)
+    if type(billed) != "int" || billed < 0 { billed = 0 }
+    return {"ok": true, "model": field(data, "model", field(context, "fallback_model", "")),
+        "embeddings": embeddings, "usage": {"input_tokens": billed, "total_tokens": billed}, "raw_provider": data}
+}
+
+func decode_error(context, field) {
+    data := field(context, "data", null)
+    message := field(data, "message", null)
+    if type(message) != "string" { return {"ok": false, "matched": false} }
+    return {"ok": false, "matched": true, "category": "provider", "message": message,
+        "provider_code": "cohere_error", "raw_provider": data}
+}
+
+func parse_events(chunks, body, field) {
+    combined := body
+    if type(chunks) == "array" && len(chunks) > 0 {
+        for chunk in chunks { if type(chunk) != "string" { return null } }
+        combined = join(chunks, "")
+    }
+    if type(combined) != "string" { return null }
+    combined = replace(replace(combined, "\r\n", "\n"), "\r", "\n")
+    events := []
+    for block in split(combined, "\n\n") {
+        lines := []
+        for line in split(block, "\n") {
+            if starts_with(line, "data:") { lines = push(lines, substring(line, 5, len(line))) }
+        }
+        content := trim(join(lines, "\n"))
+        if content == "" || content == "[DONE]" { continue }
+        event := null
+        try { event = parse_json(content) } except error { return null }
+        if type(event) != "dict" || type(field(event, "type", null)) != "string" { return null }
+        events = push(events, event)
+    }
+    return events
+}
+
+func decode_stream(context, parse, finish, usage_for, field) {
+    events := parse(field(context, "chunks", null), field(context, "body_text", ""), field)
+    if type(events) != "array" { return {"ok": false} }
+    text := []
+    by_index := {}
+    order := []
+    request_id := ""
+    reason := ""
+    usage := {}
+    complete := false
+    for event in events {
+        kind := event["type"]
+        delta := field(event, "delta", {})
+        message := field(delta, "message", {})
+        if kind == "message-start" { request_id = field(event, "id", "") }
+        if kind == "content-delta" {
+            fragment := field(field(message, "content", {}), "text", null)
+            if type(fragment) == "string" { text = push(text, fragment) }
+        }
+        if kind == "tool-call-start" || kind == "tool-call-delta" || kind == "tool-call-end" {
+            index := field(event, "index", null)
+            if type(index) != "int" || index < 0 { return {"ok": false} }
+            key := to_string(index)
+            tool := field(message, "tool_calls", {})
+            details := field(tool, "function", {})
+            if kind == "tool-call-start" {
+                tool_id := field(tool, "id", "")
+                tool_name := field(details, "name", "")
+                if has_key(by_index, key) || type(tool_id) != "string" || tool_id == "" || type(tool_name) != "string" || tool_name == "" {
+                    return {"ok": false}
+                }
+                order = push(order, key)
+                by_index[key] := {"id": tool_id, "name": tool_name, "arguments": [], "complete": false}
+            }
+            if has_key(by_index, key) == 0 || by_index[key]["complete"] { return {"ok": false} }
+            call := by_index[key]
+            argument := field(details, "arguments", "")
+            if type(argument) != "string" { return {"ok": false} }
+            if argument != "" { call["arguments"] := push(call["arguments"], argument) }
+            if kind == "tool-call-end" { call["complete"] := true }
+            by_index[key] := call
+        }
+        if kind == "message-end" {
+            reason = finish(field(delta, "finish_reason", "stop"))
+            usage = usage_for(field(delta, "usage", {}), field)
+            complete = true
+        }
+        if kind == "error" { return {"ok": false} }
+    }
+    if !complete || reason == "error" || reason == "timeout" { return {"ok": false} }
+    calls := []
+    for key in order {
+        call := by_index[key]
+        if !call["complete"] { return {"ok": false} }
+        calls = push(calls, {"id": call["id"], "type": "function",
+            "function": {"name": call["name"], "arguments": join(call["arguments"], "")}})
+    }
+    return {"ok": true, "request_id": request_id, "model": field(context, "fallback_model", ""), "output_text": join(text, ""),
+        "finish_reason": reason, "tool_calls": calls, "usage": usage, "raw_provider": {"stream_events": events}}
+}
+
+func driver() {
+    // Capture helpers explicitly so hooks can be called from the SDK module.
+    field := get
+    build := descriptor
+    output_text := cohere_output_text
+    finish := finish_reason
+    usage_for := normalized_usage
+    parse := parse_events
+    validator := validate
+    chat_encoder := encode_chat
+    embedding_encoder := encode_embeddings
+    chat_decoder := decode_chat
+    embedding_decoder := decode_embeddings
+    error_decoder := decode_error
+    stream_decoder := decode_stream
+    return {"contract": "ai-sdk-provider-driver", "version": "1.0.0", "id": "cohere-native", "describe": describe,
+        "validate": func(provider) { return validator(provider, field) },
+        "encode_chat": func(context) { return chat_encoder(context, build, field) },
+        "encode_embeddings": func(context) { return embedding_encoder(context, build, field) },
+        "decode_chat": func(context) { return chat_decoder(context, output_text, finish, usage_for, field) },
+        "decode_embeddings": func(context) { return embedding_decoder(context, field) },
+        "decode_error": func(context) { return error_decoder(context, field) },
+        "decode_stream": func(context) { return stream_decoder(context, parse, finish, usage_for, field) }}
+}
+
 export cohere_provider := provider_impl
 export cohere_driver := driver

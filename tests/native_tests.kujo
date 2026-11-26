@@ -4,8 +4,42 @@ test "native Cohere endpoints and auth" {
 	assert_true(chat(c, {"messages": []})["ok"])
 }
 test "embedding and rerank remain native operations" {
-	c := create_client({"transport": func(url, options) { assert_equal(contains(url, "/v2/"), 1); return Ok({"_status": 200, "_body": "{\"results\":[]}"}) }})
+	c := create_client({"api_key":"fixture-token","transport": func(url, options) { assert_equal(contains(url, "/v2/"), 1); if ends_with(url, "/embed") { return Ok({"_status": 200, "_body": "{\"embeddings\":{\"float\":[[0.5]]}}"}) }; return Ok({"_status": 200, "_body": "{\"results\":[]}"}) }})
 	assert_true(embed(c, {"texts": ["hello"]})["ok"])
 	assert_true(rerank(c, {"query": "hello", "documents": ["world"]})["ok"])
 }
 test "host policy rejects unsafe URL" { c := create_client({"base_url": "https://user:pass@evil.example"}); assert_true(c["validation_error"] != "") }
+
+test "native request requires auth and extracts Cohere v2 assistant text" {
+    blocked := func(url, options) { assert_true(false); return Err("transport called") }
+    missing := create_client({"api_key":"", "transport":blocked})
+    assert_equal(chat(missing,{"messages":[]})["message"],"Cohere API key is required.")
+    assert_true(create_client({"base_url":"http://api.cohere.com"})["validation_error"] != "")
+    c := create_client({"token":"fixture-token", "base_url":"https://api.cohere.com/", "transport":func(url, options) {
+        assert_equal(url,"https://api.cohere.com/v2/chat")
+        assert_equal(options["redirects"],"none")
+        assert_equal(options["_headers"]["Authorization"],"Bearer fixture-token")
+        return Ok({"_status":200,"_body":"{\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Hello\"},{\"type\":\"text\",\"text\":\" Cohere\"}],\"citations\":[]}}"})
+    }})
+    result := chat(c,{"messages":[]})
+    assert_true(result["ok"])
+    assert_equal(result["output_text"],"Hello Cohere")
+    assert_equal(result["data"]["message"]["citations"],[])
+}
+
+test "native failures redact nested details and reject malformed successes" {
+    transport := func(url, options) {
+        if ends_with(url,"/embed") {
+            if parse_json(options["_body"])["texts"][0] == "malformed" { return Ok({"_status":200,"_body":"not JSON"}) }
+            return Ok({"_status":200,"_body":"{}"})
+        }
+        return Ok({"_status":401,"_body":"{\"message\":\"fixture-token denied\",\"detail\":{\"reference\":\"fixture-token\",\"code\":401}}"})
+    }
+    c := create_client({"api_key":"fixture-token", "transport":transport})
+    assert_true(!embed(c,{"texts":["hello"]})["ok"])
+    assert_true(!embed(c,{"texts":["malformed"]})["ok"])
+    failure := rerank(c,{"query":"hello","documents":["world"]})
+    assert_equal(failure["message"],"[REDACTED] denied")
+    assert_equal(failure["data"]["detail"]["reference"],"[REDACTED]")
+    assert_equal(failure["data"]["detail"]["code"],401)
+}

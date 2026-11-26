@@ -1,4 +1,4 @@
-test_setup { from src.provider import cohere_provider, cohere_driver }
+test_setup { from src.provider import cohere_provider, cohere_driver; from src.ai_sdk import create_client, create_message, chat_completion, chat_completion_stream, embeddings }
 test "driver contract and usage mapping" {
 	p := cohere_provider({"model": "command-a-03-2025"}); d := cohere_driver()
 	assert_equal(d["version"], "1.0.0")
@@ -6,4 +6,79 @@ test "driver contract and usage mapping" {
 	assert_equal(encoded["url"], "https://api.cohere.com/v2/chat")
 	decoded := d["decode_chat"]({"data": {"id": "x", "text": "ok", "usage": {"tokens": {"input_tokens": 2, "output_tokens": 1}}}, "fallback_model": "m"})
 	assert_equal(decoded["usage"]["input_tokens"], 2)
+}
+
+test "pinned SDK uses authenticated Cohere v2 chat and preserves native metadata" {
+    client := create_client(cohere_provider({"model":"cohere-fixture"}),"fixture-key")
+    transport := func(url, options) {
+        assert_equal(url,"https://api.cohere.com/v2/chat")
+        assert_equal(options["_headers"]["Authorization"],"Bearer fixture-key")
+        payload := parse_json(options["_body"])
+        assert_equal(payload["documents"][0]["id"],"doc1")
+        assert_equal(payload["stream"],false)
+        return Ok({"_status":200,"_body":"{\"id\":\"response1\",\"finish_reason\":\"COMPLETE\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"answer\"}],\"citations\":[{\"start\":0,\"end\":6,\"text\":\"answer\"}]},\"usage\":{\"tokens\":{\"input_tokens\":8,\"output_tokens\":2},\"billed_units\":{\"input_tokens\":5}}}"})
+    }
+    result := chat_completion(client,[create_message("user","question")],{"transport":transport,"max_retries":0,"documents":[{"id":"doc1","data":{"text":"a document"}}]})
+    assert_true(result["ok"])
+    assert_equal(result["output_text"],"answer")
+    assert_equal(result["request_id"],"response1")
+    assert_equal(result["finish_reason"],"stop")
+    assert_equal(result["usage"]["total_tokens"],10)
+    assert_equal(result["raw"]["message"]["citations"][0]["text"],"answer")
+}
+
+test "pinned SDK maps Cohere float embeddings and request purpose" {
+    client := create_client(cohere_provider({}),"fixture-key")
+    transport := func(url, options) {
+        assert_equal(url,"https://api.cohere.com/v2/embed")
+        assert_equal(options["_headers"]["Authorization"],"Bearer fixture-key")
+        payload := parse_json(options["_body"])
+        assert_equal(payload["model"],"embed-v4.0")
+        assert_equal(payload["texts"],["a","b"])
+        assert_equal(payload["input_type"],"search_query")
+        assert_equal(payload["embedding_types"],["float"])
+        assert_equal(payload["output_dimension"],256)
+        return Ok({"_status":200,"_body":"{\"id\":\"e1\",\"embeddings\":{\"float\":[[0.25,0.75],[0.5,0.5]]},\"meta\":{\"billed_units\":{\"input_tokens\":2}}}"})
+    }
+    result := embeddings(client,["a","b"],{"model":"embed-v4.0","transport":transport,"max_retries":0,"input_type":"search_query","dimensions":256})
+    assert_true(result["ok"])
+    assert_equal(result["model"],"embed-v4.0")
+    assert_equal(result["embeddings"][1]["index"],1)
+    assert_equal(result["embeddings"][1]["vector"],[0.5,0.5])
+    assert_equal(result["usage"]["input_tokens"],2)
+}
+
+test "Cohere stream reconstructs indexed tool arguments and terminal token usage" {
+    client := create_client(cohere_provider({}),"fixture-key")
+    transport := func(url, options) {
+        payload := parse_json(options["_body"])
+        assert_equal(payload["stream"],true)
+        assert_equal(options["_headers"]["Authorization"],"Bearer fixture-key")
+        first := "event: message-start\r\ndata: {\"type\":\"message-start\",\"id\":\"stream1\"}\r\n\r\n"
+        text := "data: {\"type\":\"content-delta\",\r\ndata: \"delta\":{\"message\":{\"content\":{\"text\":\"A\"}}}}\r\n\r\n"
+        tool := "data: {\"type\":\"tool-call-start\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"call1\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\"}}}}}\r\n\r\n"
+        fragment := "data: {\"type\":\"tool-call-delta\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"function\":{\"arguments\":\"}\"}}}}}\r\n\r\n"
+        ended := "data: {\"type\":\"tool-call-end\",\"index\":0}\r\n\r\n"
+        final := "data: {\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"TOOL_CALL\",\"usage\":{\"tokens\":{\"input_tokens\":8,\"output_tokens\":2}}}}\r\n\r\n"
+        return Ok({"_status":200,"_stream_chunks":[first,text,tool,fragment,ended,final]})
+    }
+    result := chat_completion_stream(client,[create_message("user","question")],{"transport":transport,"max_retries":0},func(event){return null})
+    assert_true(result["ok"])
+    assert_equal(result["request_id"],"stream1")
+    assert_equal(result["output_text"],"A")
+    assert_equal(result["finish_reason"],"tool_calls")
+    assert_equal(result["tool_calls"][0]["function"]["name"],"lookup")
+    assert_equal(result["tool_calls"][0]["function"]["arguments"],"{}")
+    assert_equal(result["usage"]["total_tokens"],10)
+    assert_equal(len(result["raw"]["stream_events"]),6)
+}
+
+test "Cohere stream rejects a missing terminal event and accepts body-only completion" {
+    decode := cohere_driver()["decode_stream"]
+    content := "data: {\"type\":\"content-delta\",\"delta\":{\"message\":{\"content\":{\"text\":\"part\"}}}}\n\n"
+    final := "data: {\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"COMPLETE\"}}\n\n"
+    assert_true(!decode({"chunks":[],"body_text":content})["ok"])
+    assert_equal(decode({"chunks":[],"body_text":content+final})["output_text"],"part")
+    unfinished := "data: {\"type\":\"tool-call-start\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"tool\",\"function\":{\"name\":\"lookup\"}}}}}\n\n"
+    assert_true(!decode({"chunks":[],"body_text":unfinished+final})["ok"])
 }

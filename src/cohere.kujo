@@ -1,20 +1,115 @@
-func get(o, k, f) { if type(o) == "dict" && has_key(o, k) { return o[k] }; return f }
-func host_of(u) { p := split(u, "/"); if len(p) >= 3 { return lower(p[2]) }; return "" }
-func redact(v, s) { if type(v) == "string" && type(s) == "string" && s != "" { return replace(v, s, "[REDACTED]") }; return v }
-func valid(u) { if type(u) != "string" || trim(u) == "" { return "Cohere base URL must be non-empty." }; if host_of(u) != "api.cohere.com" { return "Cohere host is not approved." }; if contains(u, "@") || contains(u, "?") || contains(u, "#") { return "Cohere URL is unsafe." }; if contains(lower(u), "https://") { return "" }; return "Cohere remote endpoint must use HTTPS." }
-func create_client_impl(config) { if type(config) != "dict" { config := {} }; base := get(config, "base_url", "https://api.cohere.com"); key := get(config, "api_key", env("COHERE_API_KEY")); if type(key) != "string" { key := "" }; return {"base_url": base, "api_key": key, "model": get(config, "model", "command-a-03-2025"), "timeout": get(config, "timeout", 60.0), "transport": get(config, "transport", null), "validation_error": valid(base)} }
-func transport_for(c) { if type(get(c, "transport", null)) == "function" { return c["transport"] }; return http_request }
-func request(c, path, payload) {
-	if c["validation_error"] != "" { return {"ok": false, "message": c["validation_error"]} }
-	headers := {"Content-Type": "application/json", "Authorization": "Bearer " + c["api_key"]}
-	o := {"method": "POST", "timeout": c["timeout"], "_headers": headers, "_body": to_json(payload)}
-	result := transport_for(c)(c["base_url"] + path, o)
-	match result {
-		case Err(e): { return {"ok": false, "message": redact(to_string(e), c["api_key"])} }
-		case Ok(r): { status := get(r, "_status", 0); raw := get(r, "_body", ""); data := null; try { data = parse_json(raw) } except e { data = {} }; if status < 200 || status > 299 { return {"ok": false, "status_code": status, "message": redact(to_string(get(data, "message", "Cohere request failed")), c["api_key"]), "data": data} }; return {"ok": true, "status_code": status, "data": data} }
-	}
+# Native Cohere v2 operations.
+func get(value, key, fallback) {
+    if type(value) == "dict" && has_key(value, key) { return value[key] }
+    return fallback
 }
+
+func endpoint(value) {
+    if type(value) != "string" { return "" }
+    base := regex_replace(lower(trim(value)), "/+$", "")
+    if base != "https://api.cohere.com" { return "" }
+    return base
+}
+
+func redact(value, key) {
+    if type(value) == "string" && key != "" { return replace(value, key, "[REDACTED]") }
+    return value
+}
+
+func redact_data(data, key) {
+    if type(data) != "dict" { return {} }
+    // Redact JSON string values and names without changing numeric fields.
+    encoded := to_json(data)
+    quoted_string := "\"(?:[^\"\\\\]|\\\\.)*\""
+    tokens := regex_find_all(encoded, quoted_string)
+    separators := regex_split(encoded, quoted_string)
+    pieces := []
+    offset := 0
+    for token in tokens {
+        pieces = push(pieces, separators[offset])
+        pieces = push(pieces, to_json(redact(parse_json(token), key)))
+        offset = offset + 1
+    }
+    return parse_json(join(push(pieces, separators[offset]), ""))
+}
+
+func create_client_impl(config) {
+    base := endpoint(get(config, "base_url", "https://api.cohere.com"))
+    problem := ""
+    if base == "" { problem = "Cohere requires the https://api.cohere.com origin." }
+    key := get(config, "api_key", get(config, "token", null))
+    if type(key) == "null" { key = env("COHERE_API_KEY") }
+    if type(key) != "string" { key = "" }
+    return {"base_url": base, "api_key": key, "model": get(config, "model", "command-a-03-2025"),
+        "timeout": get(config, "timeout", 60.0), "transport": get(config, "transport", null), "validation_error": problem}
+}
+
+func valid_response(path, data) {
+    if type(data) != "dict" { return false }
+    if path == "/v2/chat" { return type(get(data, "message", null)) == "dict" || type(get(data, "text", null)) == "string" }
+    if path == "/v2/embed" { return type(get(data, "embeddings", null)) == "dict" }
+    return type(get(data, "results", null)) == "array"
+}
+
+func request(client, path, payload) {
+    base := endpoint(get(client, "base_url", ""))
+    if base == "" { return {"ok": false, "message": "Cohere requires the https://api.cohere.com origin."} }
+    key := get(client, "api_key", "")
+    if type(key) != "string" || trim(key) == "" { return {"ok": false, "message": "Cohere API key is required."} }
+    if regex_match(key, "[^!-~]") { return {"ok": false, "message": "Cohere API key is invalid."} }
+    if type(payload) != "dict" { return {"ok": false, "message": "Cohere request must be an object."} }
+    headers := {"Content-Type": "application/json", "Authorization": "Bearer " + key}
+    options := {"method": "POST", "timeout": get(client, "timeout", 60.0), "redirects": "none",
+        "_headers": headers, "_body": to_json(payload)}
+    transport := get(client, "transport", null)
+    if type(transport) != "function" { transport = http_request }
+    result := transport(base + path, options)
+    match result {
+        case Err(error): { return {"ok": false, "message": redact(to_string(error), key)} }
+        case Ok(response): {
+            status := get(response, "_status", 0)
+            if type(status) != "int" { return {"ok": false, "message": "Cohere returned an invalid HTTP status."} }
+            data := null
+            try { data = parse_json(get(response, "_body", "")) } except error { data = null }
+            if status < 200 || status > 299 {
+                details := redact_data(data, key)
+                message := redact(to_string(get(data, "message", "Cohere request failed")), key)
+                return {"ok": false, "status_code": status, "message": message, "data": details}
+            }
+            if !valid_response(path, data) { return {"ok": false, "status_code": status, "message": "Cohere returned a malformed response."} }
+            return {"ok": true, "status_code": status, "data": data}
+        }
+    }
+}
+
+export cohere_output_text := func(data) {
+    message := get(data, "message", {})
+    blocks := get(message, "content", [])
+    if type(blocks) == "string" { return blocks }
+    fragments := []
+    if type(blocks) == "array" {
+        for block in blocks {
+            text := get(block, "text", null)
+            if get(block, "type", "text") == "text" && type(text) == "string" { fragments = push(fragments, text) }
+        }
+    }
+    if len(fragments) > 0 { return join(fragments, "") }
+    legacy := get(data, "text", "")
+    if type(legacy) == "string" { return legacy }
+    return ""
+}
+
+func chat_impl(client, options) {
+    payload := options
+    if type(payload) != "dict" { payload = {} }
+    if get(payload, "stream", false) == true { return {"ok": false, "message": "Use AI SDK chat_completion_stream for streaming."} }
+    if has_key(payload, "model") == 0 { payload["model"] := get(client, "model", "command-a-03-2025") }
+    response := request(client, "/v2/chat", payload)
+    if response["ok"] { response["output_text"] := cohere_output_text(response["data"]) }
+    return response
+}
+
 export create_client := create_client_impl
-export chat := func(c, options) { payload := options; if type(payload) != "dict" { payload := {} }; if has_key(payload, "model") == 0 { payload["model"] := c["model"] }; return request(c, "/v2/chat", payload) }
-export embed := func(c, options) { return request(c, "/v2/embed", options) }
-export rerank := func(c, options) { return request(c, "/v2/rerank", options) }
+export chat := chat_impl
+export embed := func(client, options) { return request(client, "/v2/embed", options) }
+export rerank := func(client, options) { return request(client, "/v2/rerank", options) }
