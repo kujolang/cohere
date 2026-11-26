@@ -77,3 +77,7 @@ bash scripts/release_quality_gate.sh
 
 The offline gate uses AI SDK v1.1.0 through `kennel_packages/ai-sdk` or
 `AI_SDK_ROOT`. See [`docs/`](docs/) for implementation and conformance evidence.
+
+The Kujo 1.5.0 VM has a pre-existing limitation when a native fixture
+transport returns a result. Use `kujo run --interpreter` on that runtime
+when supplying a custom transport.
