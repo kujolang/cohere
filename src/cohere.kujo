@@ -64,6 +64,7 @@ func request(client, path, payload) {
     transport := get(client, "transport", null)
     if type(transport) != "function" { transport = http_request }
     result := transport(base + path, options)
+    if type(result) != "result" { return {"ok":false,"message":"Cohere transport must return a Result."} }
     match result {
         case Err(error): { return {"ok": false, "message": redact(to_string(error), key)} }
         case Ok(response): {
