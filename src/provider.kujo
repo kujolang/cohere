@@ -120,14 +120,19 @@ func parse_events(chunks, body, field) {
         combined = join(chunks, "")
     }
     if type(combined) != "string" { return null }
-    combined = replace(replace(combined, "\r\n", "\n"), "\r", "\n")
+    if contains(combined, "\r") > 0 { combined = replace(replace(combined, "\r\n", "\n"), "\r", "\n") }
     events := []
     for block in split(combined, "\n\n") {
-        lines := []
-        for line in split(block, "\n") {
-            if starts_with(line, "data:") { lines = push(lines, substring(line, 5, len(line))) }
+        content := ""
+        if starts_with(block, "data:") && contains(block, "\n") == 0 {
+            content = trim(substring(block, 5, len(block)))
+        } else {
+            lines := []
+            for line in split(block, "\n") {
+                if starts_with(line, "data:") { lines = push(lines, substring(line, 5, len(line))) }
+            }
+            content = trim(join(lines, "\n"))
         }
-        content := trim(join(lines, "\n"))
         if content == "" || content == "[DONE]" { continue }
         event := null
         try { event = parse_json(content) } except error { return null }
