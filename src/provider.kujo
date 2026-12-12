@@ -113,13 +113,20 @@ func decode_error(context, field) {
         "provider_code": "cohere_error", "raw_provider": data}
 }
 
+STREAM_LIMIT := 8388608
+
 func parse_events(chunks, body, field) {
     combined := body
     if type(chunks) == "array" && len(chunks) > 0 {
-        for chunk in chunks { if type(chunk) != "string" { return null } }
+        size := 0
+        for chunk in chunks {
+            if type(chunk) != "string" { return null }
+            size = size + byte_length(chunk)
+            if size > STREAM_LIMIT { return null }
+        }
         combined = join(chunks, "")
     }
-    if type(combined) != "string" { return null }
+    if type(combined) != "string" || byte_length(combined) > STREAM_LIMIT { return null }
     if contains(combined, "\r") > 0 { combined = replace(replace(combined, "\r\n", "\n"), "\r", "\n") }
     events := []
     for block in split(combined, "\n\n") {

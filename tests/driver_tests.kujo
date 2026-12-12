@@ -82,3 +82,15 @@ test "Cohere stream rejects a missing terminal event and accepts body-only compl
     unfinished := "data: {\"type\":\"tool-call-start\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"tool\",\"function\":{\"name\":\"lookup\"}}}}}\n\n"
     assert_true(!decode({"chunks":[],"body_text":unfinished+final})["ok"])
 }
+
+test "Cohere driver enforces a byte budget for both stream representations" {
+    decode := cohere_driver()["decode_stream"]
+    filler := "é"
+    for index in range(0, 22) { filler = filler + filler }
+    assert_equal(byte_length(filler),8388608)
+    event := "data: {\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"COMPLETE\"}}\n\n"
+    filler = filler + "\n\n"
+    assert_true(decode({"chunks":[event]})["ok"])
+    assert_false(decode({"chunks":[filler,event]})["ok"])
+    assert_false(decode({"body_text":filler+event})["ok"])
+}
