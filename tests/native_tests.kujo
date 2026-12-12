@@ -65,3 +65,19 @@ test "malformed native replies return a transport contract error" {
         assert_equal(reply["message"],"Cohere transport must return a Result.")
     }
 }
+
+test "native transport enforces finite timeouts and response bounds" {
+    unused := func(url, options) { return Err("unexpected transport call") }
+    for timeout in [0, -1, "5", null] {
+        client := create_client({"api_key":"fixture-key","timeout":timeout,"transport":unused})
+        assert_equal(chat(client,{})["message"],"Cohere timeout must be a positive finite number.")
+    }
+    client := create_client({"api_key":"fixture-key","timeout":7,"transport":func(url, options) {
+        assert_equal(options["timeout"],7)
+        assert_equal(options["max_response_bytes"],8388608)
+        return Ok({"_status":200,"_body":{}})
+    }})
+    reply := chat(client,{})
+    assert_false(reply["ok"])
+    assert_equal(reply["message"],"Cohere returned an invalid or oversized response body.")
+}

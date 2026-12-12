@@ -1,4 +1,7 @@
 # Native Cohere v2 operations.
+
+RESPONSE_LIMIT := 8388608
+
 func get(value, key, fallback) {
     if type(value) == "dict" && has_key(value, key) { return value[key] }
     return fallback
@@ -58,8 +61,12 @@ func request(client, path, payload) {
     if type(key) != "string" || trim(key) == "" { return {"ok": false, "message": "Cohere API key is required."} }
     if regex_match(key, "[^!-~]") { return {"ok": false, "message": "Cohere API key is invalid."} }
     if type(payload) != "dict" { return {"ok": false, "message": "Cohere request must be an object."} }
+    timeout := get(client, "timeout", 60.0)
+    if (type(timeout) != "int" && type(timeout) != "float") || timeout <= 0 || timeout - timeout != 0 {
+        return {"ok":false,"message":"Cohere timeout must be a positive finite number."}
+    }
     headers := {"Content-Type": "application/json", "Authorization": "Bearer " + key}
-    options := {"method": "POST", "timeout": get(client, "timeout", 60.0), "redirects": "none",
+    options := {"method": "POST", "timeout": timeout, "redirects": "none","max_response_bytes": RESPONSE_LIMIT,
         "_headers": headers, "_body": to_json(payload)}
     transport := get(client, "transport", null)
     if type(transport) != "function" { transport = http_request }
@@ -70,8 +77,12 @@ func request(client, path, payload) {
         case Ok(response): {
             status := get(response, "_status", 0)
             if type(status) != "int" || status < 100 || status > 599 { return {"ok": false, "message": "Cohere returned an invalid HTTP status."} }
+            raw := get(response, "_body", "")
+            if type(raw) != "string" || byte_length(raw) > RESPONSE_LIMIT {
+                return {"ok":false,"status_code":status,"message":"Cohere returned an invalid or oversized response body."}
+            }
             data := null
-            try { data = parse_json(get(response, "_body", "")) } except error { data = null }
+            try { data = parse_json(raw) } except error { data = null }
             if status < 200 || status > 299 {
                 details := redact_data(data, key)
                 message := redact(to_string(get(data, "message", "Cohere request failed")), key)
