@@ -1,6 +1,6 @@
 # Cohere Provider for Kujo
 
-[![Version](https://img.shields.io/badge/version-0.1.1-black)](https://github.com/kujolang/cohere/tree/v0.1.1)
+[![Version](https://img.shields.io/badge/version-0.2.0-black)](https://github.com/kujolang/cohere/releases/tag/v0.2.0)
 [![License](https://img.shields.io/badge/license-MIT-black)](LICENSE)
 [![built with Kujo](https://img.shields.io/badge/built%20with-Kujo-black)](https://github.com/kujolang/kujo)
 
@@ -8,8 +8,10 @@ Native Cohere client for chat, embeddings, and reranking in Kujo. Current source
 
 ## Install
 
+Verified offline with Kujo 1.11.0 and Kennel 1.2.1. The package pins AI SDK commit f3126dded28102f40d0ddecd50a559105c66f905. This commit is newer than AI SDK v1.2.0. The offline gate also passed with AI SDK v1.2.0.
+
 ```bash
-kujo run --interpreter /path/to/kennel/kennel.kujo -- add github:kujolang/cohere@v0.1.1
+kujo run --interpreter /path/to/kennel/kennel.kujo -- add github:kujolang/cohere@v0.2.0
 kujo run --interpreter /path/to/kennel/kennel.kujo -- install
 ```
 
@@ -75,7 +77,7 @@ errors and structured failure data.
 bash scripts/release_quality_gate.sh
 ```
 
-The offline gate uses AI SDK v1.1.0 through `kennel_packages/ai-sdk` or
+The offline gate uses the pinned AI SDK through `kennel_packages/ai-sdk` or
 `AI_SDK_ROOT`. See [`docs/`](docs/) for implementation and conformance evidence.
 
 The Kujo 1.5.0 VM has a pre-existing limitation when a native fixture
